@@ -63,3 +63,52 @@ class ErrorResponse(BaseModel):
 
 class ReminderList(BaseModel):
     items: List[Reminder]
+
+
+# --- Delivery log models ---
+class TriggerType(str, Enum):
+    single = "single"        # single reminder send
+    batch = "batch"          # per-user immediate send
+    scheduled = "scheduled"  # scheduled job
+
+
+class DeliveryStatus(str, Enum):
+    success = "success"
+    failure = "failure"
+
+
+class DeliveryLog(BaseModel):
+    id: int
+    reminder_id: int
+    owner_id: int
+    channel: Channel
+    trigger: TriggerType
+    status: DeliveryStatus
+    detail: str
+    created_at: datetime
+
+
+class DeliveryLogCreate(BaseModel):
+    reminder_id: int
+    owner_id: int
+    channel: Channel
+    trigger: TriggerType
+    status: DeliveryStatus
+    detail: str
+    created_at: Optional[datetime] = None
+
+
+class DeliveryLogList(BaseModel):
+    items: List[DeliveryLog]
+
+
+class DailyStatItem(BaseModel):
+    date: str  # ISO date (YYYY-MM-DD)
+    total: int
+    successes: int
+    failures: int
+
+
+class DeliveryDailyStats(BaseModel):
+    window_days: int
+    items: List[DailyStatItem]
