@@ -1,4 +1,4 @@
-from datetime import datetime, time
+from datetime import datetime, time, date
 from enum import Enum
 from typing import Optional, List
 
@@ -63,3 +63,41 @@ class ErrorResponse(BaseModel):
 
 class ReminderList(BaseModel):
     items: List[Reminder]
+
+
+# Delivery log models
+class TriggerType(str, Enum):
+    single = "single"  # single reminder send
+    batch = "batch"  # per-user batch send
+    scheduled = "scheduled"  # scheduled job
+
+
+class DeliveryStatus(str, Enum):
+    success = "success"
+    failure = "failure"
+
+
+class DeliveryLog(BaseModel):
+    id: int
+    reminder_id: Optional[int]
+    owner_id: Optional[int]
+    channel: Optional[Channel]
+    trigger: TriggerType
+    status: DeliveryStatus
+    detail: str
+    created_at: datetime
+
+
+class DeliveryLogList(BaseModel):
+    items: List[DeliveryLog]
+
+
+class DailyStat(BaseModel):
+    date: date
+    total: int
+    successes: int
+    failures: int
+
+
+class DailyStats(BaseModel):
+    days: List[DailyStat]

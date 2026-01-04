@@ -1,0 +1,183 @@
+Role & Objective
+You are a senior backend engineer and FastAPI expert. Your objective is to implement a Delivery History & Log system for an existing Team Reminder Service (a small FastAPI + Pydantic backend) so that every reminder send operation produces a structured delivery log entry, clients can query and aggregate delivery history and statistics via new HTTP APIs, and the design remains compatible with future database-backed storage without breaking existing public APIs. You must ensure that all automated tests pass and that the implementation is production-quality, modular, and testable.
+
+Inputs & Context
+- Existing codebase layout:
+  - app/main.py
+  - app/models.py
+  - app/repositories.py
+  - app/services.py
+  - app/api/notifications.py
+  - tests/ (existing and new tests)
+- The current Team Reminder Service:
+  - Is built with FastAPI and Pydantic.
+  - Can create/list users and reminders.
+  - Can send simple synchronous “fake” notifications.
+  - Exposes a basic health check.
+  - Currently uses only in-memory storage and has inconsistent API styles and error handling.
+  - Currently has no delivery history or background worker.
+- The existing repository and service patterns must be respected (in-memory-first, swappable abstractions, clear separation between APIs, services, and repositories).
+- You will be working in the current project directory and must only modify or add files within this project structure.
+
+Step-by-Step Instructions
+1. Delivery Log Model Design
+- In app/models.py, define a new Pydantic model DeliveryLog with at least the following fields:
+  - id: a unique log identifier (e.g., UUID or integer).
+  - reminder_id: the associated reminder identifier.
+  - owner_id: the user who owns the reminder.
+  - channel: reuse the existing Channel enum from the project.
+  - trigger: an enum or constrained string indicating trigger type (e.g., SINGLE_SEND, BATCH_PER_USER, etc.).
+  - status: an enum for delivery status (e.g., SUCCESS, FAILURE).
+  - detail: a human-readable description of the outcome.
+  - created_at: a UTC timestamp for when the log entry was created.
+- Add any supporting models needed for responses and stats, such as:
+  - DeliveryLogList: a wrapper model containing a list of DeliveryLog entries and any pagination or count metadata (if needed).
+  - DailyStat: a single day’s statistics with fields like date, total_count, success_count, failure_count.
+  - DailyStats: a wrapper for a list of DailyStat entries.
+- Ensure models use explicit types and default values where appropriate, consistent with existing project conventions.
+
+2. Delivery Log Repository Abstraction
+- In app/repositories.py, define a repository abstraction for delivery logs, such as a DeliveryLogRepository interface (e.g., a protocol or base class) with at least methods:
+  - create_log(*, reminder_id, owner_id, channel, trigger, status, detail, created_at=None) -> DeliveryLog
+  - list_logs(*, owner_id=None, reminder_id=None, status=None, channel=None, since=None, until=None) -> list[DeliveryLog]
+  - daily_stats(*, days: int) -> list[DailyStat]
+- Implement an InMemoryDeliveryLogRepository that:
+  - Stores logs in memory in a list or similar structure.
+  - Uses basic synchronization (e.g., threading.Lock) to ensure log writes are not silently lost or corrupted under concurrent access.
+  - Efficiently supports filtering by owner_id, reminder_id, status, channel, and time range (since, until).
+  - Computes daily statistics for a recent window of days based on created_at timestamps, returning DailyStat objects.
+- Integrate the in-memory delivery-log repository with the rest of the application:
+  - Expose a singleton or dependency-injected instance consistent with how other repositories are managed.
+  - Make it easy to reset or replace the delivery-log repository instance in tests.
+
+3. Integration into Services (Send Flows)
+- In app/services.py, update the reminder send logic to write delivery logs:
+  - For schedule_reminder_send(reminder_id, ...):
+    - After a successful send operation, create a DeliveryLog with status SUCCESS, appropriate trigger type (e.g., SINGLE_SEND), proper owner_id, reminder_id, channel, and a meaningful detail.
+    - For expected business failures (e.g., reminder not found), create a DeliveryLog with status FAILURE, matching trigger and identifiers, and a stable human-readable detail.
+  - For send_reminders_immediately(owner_id, ...):
+    - When sending reminders in batch for a user, create one DeliveryLog per actual send, with trigger reflecting batch behavior.
+    - If the user has no reminders, create a FAILURE DeliveryLog capturing that condition.
+- Standardize error handling in these flows where necessary:
+  - Distinguish business errors (e.g., missing user, missing reminder, no reminders to send) from internal errors.
+  - Ensure that public-facing error details are consistent and stable, especially where they appear in DeliveryLog.detail.
+
+4. API Endpoints for History and Stats
+- In app/api/notifications.py, add the following read-only endpoints:
+  - GET /notifications/history/user/{owner_id}
+    - Query parameters: optional channel, status, since, until.
+    - Returns a Pydantic response model (e.g., DeliveryLogList) containing matching delivery logs for the given owner.
+  - GET /notifications/history/reminder/{reminder_id}
+    - Same optional filters (channel, status, since, until) and response model.
+  - GET /notifications/stats/daily
+    - Query parameter: days (e.g., default 7) representing a recent window.
+    - Returns a DailyStats model with per-day totals, successes, and failures.
+- Ensure all endpoints:
+  - Use explicit Pydantic request/response models.
+  - Produce consistent, structured error responses aligned with existing API behavior.
+  - Validate and parse time-range query parameters (since, until) as UTC datetimes.
+  - Delegate the actual data retrieval and aggregation to the delivery-log repository and service layer, not duplicating logic in the API.
+
+5. Hooking Logging into Existing Send Endpoints
+- In app/api/notifications.py, update the existing send endpoints:
+  - POST /notifications/send/{reminder_id}
+    - When the reminder is successfully scheduled or sent, ensure a SUCCESS DeliveryLog is created.
+    - When the reminder is missing or another predictable business failure occurs, ensure a FAILURE DeliveryLog is created with an appropriate detail.
+  - POST /notifications/send/immediate/{owner_id}
+    - When there are reminders and they are sent, create SUCCESS logs as described above.
+    - When the user has no reminders, or the user does not exist, create FAILURE logs.
+- Keep the public API contract stable (URLs, method signatures, basic response shapes), but standardize error structures and messages when needed for clarity and consistency.
+
+6. Modularity, Testability, and Configuration
+- Ensure that the delivery-log repository is pluggable:
+  - Provide a clear interface or base class.
+  - Initialize an InMemoryDeliveryLogRepository by default.
+  - Make it trivial for tests to inject a fresh repository instance or a fake implementation.
+- Avoid tight coupling between API modules and concrete repository classes; use service- or dependency-level indirection where appropriate.
+- Keep changes localized to the relevant files: app/main.py, app/models.py, app/repositories.py, app/services.py, app/api/notifications.py, and tests/.
+
+7. Tests
+- In tests/test_delivery_logs.py (or a similar test file under tests/), implement tests that cover at least:
+  - Successful sends create one or more SUCCESS DeliveryLog entries with correct fields (owner_id, reminder_id, channel, trigger, status, detail, created_at).
+  - Failure scenarios such as:
+    - Sending a reminder that does not exist.
+    - Sending immediate reminders for a user with no reminders.
+    - Sending immediate reminders for a non-existent user.
+    - Each such case should create a FAILURE DeliveryLog with appropriate detail.
+  - Filtering behavior:
+    - Filtering logs by owner_id.
+    - Filtering logs by reminder_id.
+    - Filtering logs by status and channel.
+    - Filtering by time range (since/until) with edge cases (no matching logs, all logs, partial overlaps).
+  - Daily stats behavior:
+    - When there is no data, stats for the requested window should be well-defined (e.g., zero counts).
+    - When there are logs spanning multiple days, verify counts for total, success, and failure per day.
+- Use the application’s testing conventions (e.g., FastAPI TestClient, pytest) consistent with the rest of the project.
+- Ensure tests can easily reset or swap out the delivery-log repository between test cases.
+
+8. Supporting Files and Documentation
+- Update or create the following supporting files to reflect the new feature:
+  - README.md
+    - Add a short overview of the Delivery History & Log system.
+    - Document key concepts (DeliveryLog, DeliveryLogRepository, stats endpoints).
+    - Provide example HTTP requests and responses for:
+      - GET /notifications/history/user/{owner_id}
+      - GET /notifications/history/reminder/{reminder_id}
+      - GET /notifications/stats/daily
+      - The send endpoints that now produce logs.
+  - FEATURE_SPEC.md
+    - Summarize the design and APIs of the Delivery History & Log feature at a high level, including data model, repository abstraction, endpoints, and expected behaviors.
+  - perf_test.py
+    - Implement or refine a simple performance sanity-check script that:
+      - Creates around 10,000 reminders and associated delivery logs in memory.
+      - Measures loading/reconstructing this data in a single process.
+      - Performs a few typical per-user or per-reminder history queries.
+      - Prints simple metrics (e.g., total time for setup, average query latency, etc.).
+
+9. Performance Targets
+- Design and implement the in-memory repository and related code so that, on a typical modern machine:
+  - Loading or reconstructing around 10,000 reminders and their delivery logs in a single-process in-memory implementation ideally takes under 80 ms.
+  - For a few thousand log entries, typical per-user or per-reminder history queries return in under 50 ms.
+  - Writing a delivery log entry after a send operation generally stays under 10 ms and does not exhibit obvious data loss under simple concurrent write scenarios.
+- Use perf_test.py and, if helpful, additional micro-benchmarks to validate that the approach is within a reasonable range of these targets.
+
+10. Test Execution and Iteration
+- After implementing the feature and tests, run the test suite (at minimum tests/test_delivery_logs.py, and ideally all project tests) using pytest or the project’s run_tests scripts.
+- If any tests fail, iteratively refine the implementation (models, repository, services, APIs) until all tests pass.
+- Do not change tests arbitrarily to make them pass; only adjust tests to correct genuine issues such as brittle assumptions or misaligned expectations with clearly intended behavior.
+
+Output Specification
+- Updated source files implementing the Delivery History & Log feature:
+  - app/models.py: new DeliveryLog and related models.
+  - app/repositories.py: delivery-log repository abstraction and InMemoryDeliveryLogRepository implementation.
+  - app/services.py: send flows that create delivery logs for both success and failure cases.
+  - app/api/notifications.py: new history and stats endpoints and updated send endpoints integrating with logging.
+  - app/main.py: any necessary wiring to expose routes and repositories.
+- Test files:
+  - tests/test_delivery_logs.py (or equivalent) covering success, failure, filtering, and daily stats behavior.
+- Supporting files updated or confirmed present:
+  - README.md, FEATURE_SPEC.md, perf_test.py.
+- All tests must pass (especially those covering delivery logs) when running pytest or the project’s run_tests scripts.
+
+Constraints & Preferences
+- Preserve the current project layout and design patterns; do not introduce major architectural shifts.
+- Keep public API endpoints stable where possible; new functionality should extend rather than break existing behavior.
+- Use clear, explicit Pydantic models for all new APIs.
+- Error handling must be consistent, distinguishing business logic errors from internal errors and returning structured responses.
+- Repository access should be thread-safe for writes and safe under moderate concurrency.
+- The implementation should remain compatible with swapping the in-memory repository for a database-backed implementation in the future without breaking callers.
+- Code style, naming, and structure should match the existing codebase conventions.
+
+Quality Gates
+- All existing and new tests pass without failure.
+- Delivery logs are always written for both successful sends and defined failure scenarios.
+- History and stats endpoints correctly filter and aggregate data, returning accurate results for the provided filters and time ranges.
+- The in-memory repository behaves correctly under concurrent access (no lost or corrupted logs) for simple concurrent usage scenarios.
+- README.md and FEATURE_SPEC.md clearly describe the feature, and example requests/responses match the implemented APIs.
+- Performance sanity checks using perf_test.py show behavior reasonably aligned with the specified performance targets.
+- Before considering the work complete, verify that:
+  - The design allows replacing InMemoryDeliveryLogRepository with a future database-backed implementation without changing service or API code.
+  - Public error messages and DeliveryLog.detail values are stable and suitable for clients and logs.
+
+Critical Instruction
+At all times, strictly adhere to the specified behavior and contracts in this prompt, avoid introducing multi-turn interaction requirements, and ensure that the entire Delivery History & Log feature can be fully implemented, tested, and validated in a single self-contained pass based solely on these instructions.
