@@ -11,6 +11,16 @@ class Channel(str, Enum):
     sms = "sms"  # not really implemented yet
 
 
+class DeliveryStatus(str, Enum):
+    success = "success"
+    failure = "failure"
+
+
+class TriggerType(str, Enum):
+    single = "single"
+    batch = "batch"
+
+
 class User(BaseModel):
     id: int
     email: EmailStr
@@ -50,6 +60,17 @@ class ReminderCreate(BaseModel):
     frequency: ReminderFrequency = ReminderFrequency.once
 
 
+class DeliveryLog(BaseModel):
+    id: int
+    reminder_id: int
+    owner_id: int
+    channel: Channel
+    trigger_type: TriggerType
+    status: DeliveryStatus
+    detail: str
+    created_at: datetime
+
+
 class SendResult(BaseModel):
     reminder_id: int
     success: bool
@@ -63,3 +84,18 @@ class ErrorResponse(BaseModel):
 
 class ReminderList(BaseModel):
     items: List[Reminder]
+
+
+class DeliveryLogList(BaseModel):
+    items: List[DeliveryLog]
+
+
+class DailyStats(BaseModel):
+    date: str  # YYYY-MM-DD
+    total: int
+    successes: int
+    failures: int
+
+
+class DailyStatsResponse(BaseModel):
+    stats: List[DailyStats]
