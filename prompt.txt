@@ -1,0 +1,70 @@
+New Feature Prompt — Delivery History & Log System for Team Reminder Service
+
+The current Team Reminder Service is a small FastAPI + Pydantic backend that can create/list users and reminders, send simple synchronous “fake” notifications, and expose a basic health check. It grew from a script as different people added endpoints and models, so the code now mixes API styles, has inconsistent error handling, uses only in-memory storage, and has no delivery history or background worker.
+
+This feature introduces a Delivery History & Log system: each reminder send produces a structured log entry, clients can query and aggregate history, and the design keeps the door open for a future database-backed implementation without breaking existing public APIs.
+
+New Feature Requirements
+
+Delivery log storage
+
+- Record a delivery log entry for every send operation.
+- Provide a repository abstraction so the log store can start as in-memory (or simple SQLite / JSON with locking) and later be swapped for a real database without changing callers.
+- Offer basic safety under concurrent access so log writes are not silently lost or corrupted.
+
+Structured delivery log model
+
+- Define a `DeliveryLog` Pydantic model including at least: log ID, `reminder_id`, `owner_id`, channel (reusing the existing Channel enum), trigger type (single send / per-user batch, etc.), delivery status (success / failure), a human-readable `detail`, and a UTC creation timestamp.
+- Support filtering logs by `owner_id`, `reminder_id`, time range, and status.
+
+History and stats APIs
+
+- Add read-only endpoints in `app/api/notifications.py`, for example:
+  - `GET /notifications/history/user/{owner_id}` with optional `channel`, `status`, `since`, `until`.
+  - `GET /notifications/history/reminder/{reminder_id}`.
+  - `GET /notifications/stats/daily` returning per-day totals, successes, and failures for a recent window (e.g., last 7 days).
+- Use explicit Pydantic response models and consistent, structured error responses for these endpoints.
+
+Integration into send flows
+
+- Update `services.schedule_reminder_send` and `services.send_reminders_immediately` to create delivery log entries whenever sends complete.
+- Update `/notifications/send/{reminder_id}` and `/notifications/send/immediate/{owner_id}` so both successful sends and common failure cases (missing reminder, user with no reminders) generate appropriate logs.
+- Along these paths, minimally standardize error handling: distinguish business errors (e.g., missing user/reminder) from internal errors while keeping the public `detail` field stable.
+
+Modularity and testability
+
+- Keep the existing project layout (`app/main.py`, `app/api/`, `app/models.py`, `app/repositories.py`, `app/services.py`) and add only the models and repositories needed for delivery logs.
+- Provide an `InMemoryDeliveryLogRepository` plus a small, clear interface for future database-backed implementations.
+- Make it easy to reset or replace the log repository in tests so unit and light integration tests can cover the new behavior.
+
+Expected Deliverables
+
+Code
+
+- New delivery-log Pydantic models in `app/models.py`.
+- A delivery-log repository implementation and interface in `app/repositories.py`.
+- Changes in `app/services.py` to write logs from send-related functions.
+- Changes in `app/api/notifications.py` to add history/stats endpoints and hook logging into existing send endpoints.
+- Any small updates in `app/main.py` needed to expose the new routes.
+
+Tests
+
+- A `tests/` directory with automated tests covering at least:
+  - Successful sends creating delivery log entries.
+  - Typical failure scenarios creating failure logs.
+  - Filtering by user, reminder ID, and time range.
+  - Daily stats behavior for empty data and a few days of sample data.
+
+Supporting files
+
+- `README.md`: short overview, main concepts, and example requests/responses for the delivery history feature.
+- One-click test script `run_tests` (e.g., `run_tests.sh` + `run_tests.ps1`) that sets up an environment, installs `requirements.txt` / `requirements-dev.txt`, runs tests, and prints basic metrics.
+- `requirements.txt` and `requirements-dev.txt` listing runtime and development dependencies.
+- `FEATURE_SPEC.md` summarizing the Delivery History & Log design and APIs.
+- `perf_test.py` for a simple performance sanity check over bulk reminder sends.
+
+Performance Targets
+
+- Loading or reconstructing around 10,000 reminders and their delivery logs in a single-process in-memory implementation ideally takes under 80 ms.
+- For a few thousand log entries, typical per-user or per-reminder history queries should be under 50 ms.
+- Writing a delivery log entry after a send should generally stay under 10 ms without obvious data loss in simple concurrent write scenarios.
