@@ -1,0 +1,8 @@
+fastapi
+pydantic
+email-validator
+uvicorn
+python-multipart
+pytest
+pytest-cov
+httpx
